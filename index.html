@@ -207,20 +207,24 @@ function home() {
 
 function field() {
   const f = fieldOf(V.id); setHeader(f.name, true);
-  const tabs = [["practice", "Practice"], ["questions", "Questions"], ["material", "Material"]];
+  const tabs = [["practice", "Practice"], ["progress", "Progress"], ["questions", "Questions"], ["material", "Material"]];
   $("#app").innerHTML = `<div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${V.tab === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="tab"></div>`;
   document.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { V.tab = b.dataset.t; render(); });
-  ({ practice, questions, material }[V.tab])(f);
+  ({ practice, progress, questions, material }[V.tab])(f);
 }
 
+// last AI score for a question (null if never graded)
+function lastScore(qid) { const a = S.attempts.filter(x => x.qid === qid && x.grade).sort((x, y) => y.at - x.at)[0]; return a ? a.grade.score : null; }
+const tried = qid => S.attempts.some(x => x.qid === qid);
+const WEAK = 7;
 function practice(f) {
   const qs = S.questions.filter(q => q.fieldId === f.id);
   const t = $("#tab");
   if (!qs.length) { t.innerHTML = `<div class="card">No questions yet. Open the <b>Questions</b> tab and add or import them.</div>`; return; }
   const pf = V.pf || "all";
-  t.innerHTML = `<div class="card row"><select id="pf" class="grow"><option value="all">All questions</option><option value="2">2-point questions</option><option value="1">1-point questions</option></select><button class="b" id="next">Random question</button></div><div id="qa"></div>`;
+  t.innerHTML = `<div class="card row"><select id="pf" class="grow"><option value="all">All questions</option><option value="weak">Weak ones (AI score below ${WEAK})</option><option value="new">Not tried yet</option><option value="2">2-point questions</option><option value="1">1-point questions</option><option value="ai">AI-generated only</option></select><button class="b" id="next">Random question</button></div><div id="qa"></div>`;
   $("#pf").value = pf; $("#pf").onchange = () => { V.pf = $("#pf").value; cur = null; render(); };
-  $("#next").onclick = () => { const pool = qs.filter(q => pf === "all" || String(q.points) === pf); if (!pool.length) return toast("No questions in this group"); let q; do { q = pool[Math.floor(Math.random() * pool.length)]; } while (pool.length > 1 && cur && q.id === cur.id); cur = q; showQ(f, q); };
+  $("#next").onclick = () => { const pool = qs.filter(q => pf === "all" || (pf === "weak" ? (lastScore(q.id) !== null && lastScore(q.id) < WEAK) : pf === "new" ? !tried(q.id) : pf === "ai" ? q.ai : String(q.points) === pf)); if (!pool.length) return toast("No questions in this group"); let q; do { q = pool[Math.floor(Math.random() * pool.length)]; } while (pool.length > 1 && cur && q.id === cur.id); cur = q; showQ(f, q); };
   if (cur && cur.fieldId === f.id) showQ(f, cur);
 }
 function showQ(f, q) {
@@ -267,6 +271,27 @@ function gradeHTML(g) {
     <div class="hint">AI can make mistakes. Check important points against your material.</div>`;
 }
 
+// distinct sections of the field's material, in document order
+function secList(f) {
+  const seen = new Map();
+  S.chunks.filter(c => c.fieldId === f.id).forEach(c => { const k = c.topicNum + "|" + c.secNum + "|" + c.secTitle; if (!seen.has(k)) seen.set(k, { topicNum: c.topicNum, secNum: c.secNum, secTitle: c.secTitle, label: (c.secNum ? c.secNum + " " : "") + c.secTitle }); });
+  return [...seen.values()];
+}
+function progress(f) {
+  const qs = S.questions.filter(q => q.fieldId === f.id), mine = S.chunks.filter(c => c.fieldId === f.id);
+  const rows = qs.map(q => { const hit = rank(q.text, mine, 1)[0]; return { q, n: S.attempts.filter(a => a.qid === q.id).length, sc: lastScore(q.id), topic: hit ? ((hit.topicNum ? "Topic " + hit.topicNum + ". " : "") + hit.topicTitle) : "No matching material" }; });
+  const graded = rows.filter(r => r.sc !== null), avg = graded.length ? (graded.reduce((a, r) => a + r.sc, 0) / graded.length).toFixed(1) : "—";
+  const weak = graded.filter(r => r.sc < WEAK).sort((a, b) => a.sc - b.sc);
+  const byTopic = {}; graded.forEach(r => { (byTopic[r.topic] = byTopic[r.topic] || []).push(r.sc); });
+  const topics = Object.entries(byTopic).map(([t, a]) => ({ t, avg: a.reduce((x, y) => x + y, 0) / a.length, n: a.length })).sort((a, b) => a.avg - b.avg);
+  const row = r => `<div style="padding:8px 0;border-top:1px solid var(--bd)"><div class="row"><span class="chip">${r.sc === null ? "–" : r.sc + "/10"}</span><span class="mut">${r.n} attempt${r.n === 1 ? "" : "s"}</span></div><div>${esc(r.q.text)}</div></div>`;
+  $("#tab").innerHTML = !qs.length ? `<div class="card">Add questions first.</div>` : `
+  <div class="card"><div class="row"><div class="grow"><b>${rows.filter(r => r.n).length} of ${qs.length}</b><div class="mut">questions tried</div></div><div class="grow"><b>${avg}</b><div class="mut">average of last AI scores (${graded.length} graded)</div></div></div></div>
+  ${weak.length ? `<div class="card"><b>Weak questions</b><div class="mut">Last AI score below ${WEAK}. Choose “Weak ones” in Practice to repeat them.</div>${weak.map(row).join("")}</div>` : (graded.length ? '<div class="card">No weak questions. Nice.</div>' : '<div class="card">No AI-checked answers yet. Answer a question and press “Check my answer with AI”.</div>')}
+  ${topics.length ? `<div class="card"><b>By topic</b><div class="mut">Topic is the closest textbook part found for each question, so it can be approximate.</div>${topics.map(x => `<div class="row" style="padding:6px 0;border-top:1px solid var(--bd)"><div class="grow">${esc(x.t)}</div><span class="chip">${x.avg.toFixed(1)}/10 · ${x.n}</span></div>`).join("")}</div>` : ""}
+  <div class="card"><b>Not tried yet</b>${rows.filter(r => !r.n).map(r => `<div style="padding:6px 0;border-top:1px solid var(--bd)">${esc(r.q.text)}</div>`).join("") || '<div class="mut">All questions tried.</div>'}</div>`;
+}
+
 function questions(f) {
   const qs = S.questions.filter(q => q.fieldId === f.id);
   $("#tab").innerHTML = `
@@ -274,12 +299,30 @@ function questions(f) {
     <div class="row" style="margin:8px 0"><label class="b sec">Import from PDF<input type="file" id="qpdf" accept=".pdf" hidden></label></div>
     <textarea id="qpaste" style="min-height:110px" placeholder="…or paste a list. Lines like “2 բալ” set the points; numbered lines (1. 2. 3.) start a new question."></textarea>
     <div class="row" style="margin-top:8px"><button class="b" id="qadd">Add pasted questions</button></div></div>
+  <div class="card"><b>Generate practice questions</b><div class="mut" style="margin:4px 0 8px">The AI writes new questions in your exam's style from one part of your material. Each use counts as one AI request.</div>
+    ${S.chunks.some(c => c.fieldId === f.id) ? `<select id="gsec" style="margin-bottom:8px">${secList(f).map((x, i) => `<option value="${i}">${esc(x.label)}</option>`).join("")}</select>
+    <div class="row"><select id="gcount" style="width:auto"><option>5</option><option>10</option><option>3</option></select><button class="b" id="ggo">Generate</button></div>` : '<div class="hint">Add a PDF in the Material tab first.</div>'}</div>
   <div class="card row"><b class="grow">${qs.length} questions</b></div>
-  ${qs.map(q => `<div class="card" data-q="${q.id}"><span class="chip">${q.points}p</span>${q.model ? ' <span class="chip">model answer</span>' : ""}<div style="margin:6px 0">${esc(q.text)}</div>
+  ${qs.map(q => `<div class="card" data-q="${q.id}"><span class="chip">${q.points}p</span>${q.ai ? ' <span class="chip">AI</span>' : ""}${q.model ? ' <span class="chip">model answer</span>' : ""}<div style="margin:6px 0">${esc(q.text)}</div>
     <details><summary>Model answer</summary><textarea class="mod" style="min-height:130px" placeholder="Paste the official answer (optional)">${esc(q.model || "")}</textarea><div class="row"><button class="b sec sv">Save</button></div></details>
     <button class="b del rm">Delete</button></div>`).join("")}`;
   const addAll = list => { if (!list.length) return toast("No questions found in that text"); list.forEach(x => { if (!S.questions.some(q => q.fieldId === f.id && q.text === x.text)) S.questions.push({ id: uid(), fieldId: f.id, text: x.text, points: x.points, model: "" }); }); save(); render(); toast(list.length + " questions found"); };
   $("#qadd").onclick = () => addAll(parseQuestions($("#qpaste").value));
+  if ($("#ggo")) $("#ggo").onclick = async () => {
+    if (!GRADER_URL.startsWith("http")) return toast("The grader address is not set");
+    const sec = secList(f)[+$("#gsec").value], btn = $("#ggo"); btn.disabled = true; btn.textContent = "Writing…";
+    const official = qs.filter(q => !q.ai).map(q => q.text);
+    const examples = official.sort(() => Math.random() - .5).slice(0, 8);
+    const chunks = S.chunks.filter(c => c.fieldId === f.id && c.topicNum === sec.topicNum && c.secNum === sec.secNum && c.secTitle === sec.secTitle);
+    const pick = chunks.length > 3 ? (() => { const st = Math.floor(Math.random() * (chunks.length - 2)); return chunks.slice(st, st + 3); })() : chunks;
+    try {
+      const r = await fetch(GRADER_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: "generate", count: +$("#gcount").value, examples, avoid: qs.filter(q => q.ai).map(q => q.text).slice(-15), material: pick.map(c => ({ title: (c.secNum ? c.secNum + " " : "") + c.secTitle, text: c.text })) }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "Error " + r.status);
+      let n = 0; (j.questions || []).forEach(x => { if (!S.questions.some(q => q.fieldId === f.id && q.text === x.text)) { S.questions.push({ id: uid(), fieldId: f.id, text: x.text, points: x.points, model: "", ai: true }); n++; } });
+      save(); render(); toast(n ? n + " new questions added (marked AI)" : "No new questions this time");
+    } catch (e) { btn.disabled = false; btn.textContent = "Generate"; toast(e.message === "Failed to fetch" ? "Could not reach the grader. Check your internet." : e.message); }
+  };
   $("#qpdf").onchange = async e => { try { toast("Reading PDF…"); addAll(parseQuestions((await readPdf(e.target.files[0])).join("\n"))); } catch (er) { toast(er.message || "Could not read that PDF"); } };
   document.querySelectorAll("[data-q]").forEach(el => { const id = el.dataset.q;
     el.querySelector(".rm").onclick = () => { if (confirm("Delete this question?")) { S.questions = S.questions.filter(q => q.id !== id); save(); render(); } };
