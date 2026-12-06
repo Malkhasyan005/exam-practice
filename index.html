@@ -132,6 +132,7 @@ function rank(question, chunks, k) {
   return scored.map(x => x.c);
 }
 
+const GRADER_URL = "https://exam-proxy.susik.workers.dev"; // address of your Cloudflare proxy
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -230,16 +231,40 @@ function showQ(f, q) {
   $("#ans").oninput = () => V.drafts[q.id] = $("#ans").value;
   $("#done").onclick = () => {
     const a = $("#ans").value.trim(); if (a.length < 20) return toast("Write your answer first");
-    S.attempts.push({ id: uid(), qid: q.id, answer: a, at: Date.now() }); save();
+    const att = { id: uid(), qid: q.id, answer: a, at: Date.now() }; S.attempts.push(att); save();
     const mine = S.chunks.filter(c => c.fieldId === f.id);
     const hits = rank(q.text, mine, 3).sort((a, b) => mine.indexOf(a) - mine.indexOf(b));
     let h = "";
     if (q.model) h += `<div class="card"><b>Saved model answer</b><div class="src">${esc(q.model)}</div></div>`;
     if (hits.length) h += `<div class="card"><b>Most relevant material</b><div class="mut">Compare with your answer and note what you missed. Automatic checking comes in the next step.</div>${hits.map(c => `<details ${hits.indexOf(c) === 0 ? "open" : ""}><summary>${esc((c.secNum ? c.secNum + " " : "") + c.secTitle)} (part ${c.part}/${c.parts})</summary><div class="src">${esc(c.text)}</div></details>`).join("")}</div>`;
     if (!q.model && !hits.length) h = `<div class="card">No material found for this question yet. Add the PDF for this topic in the <b>Material</b> tab, or save a model answer for it.</div>`;
-    $("#cmp").innerHTML = h + `<div class="card mut">Your answer was saved (${S.attempts.filter(x => x.qid === q.id).length} attempt${S.attempts.filter(x => x.qid === q.id).length > 1 ? "s" : ""} on this question).</div>`;
+    const canGrade = GRADER_URL.startsWith("http") && (q.model || hits.length);
+    const gcard = canGrade ? `<div class="card" id="gr"><button class="b" id="gbtn">Check my answer with AI</button><div class="hint" style="margin-top:6px">${q.model ? "Compared with your saved model answer." : "Compared with the material above."}</div></div>` : "";
+    $("#cmp").innerHTML = gcard + h + `<div class="card mut">Your answer was saved (${S.attempts.filter(x => x.qid === q.id).length} attempt${S.attempts.filter(x => x.qid === q.id).length > 1 ? "s" : ""} on this question).</div>`;
+    if (canGrade) $("#gbtn").onclick = () => gradeAnswer(q, a, hits, att);
     $("#cmp").scrollIntoView({ behavior: "smooth" });
   };
+}
+async function gradeAnswer(q, answer, hits, att) {
+  const btn = $("#gbtn"); btn.disabled = true; btn.textContent = "Checking…";
+  try {
+    const payload = { question: q.text, points: q.points, answer, model: q.model || "", material: q.model ? [] : hits.map(c => ({ title: (c.secNum ? c.secNum + " " : "") + c.secTitle, text: c.text })) };
+    const r = await fetch(GRADER_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "Error " + r.status);
+    att.grade = j; save();
+    $("#gr").innerHTML = gradeHTML(j);
+  } catch (e) { btn.disabled = false; btn.textContent = "Check my answer with AI"; toast(e.message === "Failed to fetch" ? "Could not reach the grader. Check your internet." : e.message); }
+}
+function gradeHTML(g) {
+  const li = a => (a && a.length ? a : []).map(x => `<li>${esc(x)}</li>`).join("") || '<li class="mut">—</li>';
+  return `<div class="row"><b class="grow">AI check</b><span class="chip" style="font-size:16px">${g.score}/10</span></div>
+    ${g.reference_sufficient === false ? '<div class="mut" style="margin-top:6px">The material may not fully cover this question, so treat this check with care.</div>' : ""}
+    <div style="margin-top:8px"><b style="color:var(--ok)">Covered</b><ul>${li(g.covered_points)}</ul></div>
+    <div><b style="color:var(--warn)">Missed</b><ul>${li(g.missed_points)}</ul></div>
+    ${g.errors && g.errors.length ? `<div><b style="color:var(--warn)">Mistakes</b><ul>${li(g.errors)}</ul></div>` : ""}
+    <div class="src">${esc(g.feedback_hy || "")}</div>
+    <div class="hint">AI can make mistakes. Check important points against your material.</div>`;
 }
 
 function questions(f) {
