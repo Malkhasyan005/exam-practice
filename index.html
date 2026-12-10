@@ -35,6 +35,11 @@ textarea{min-height:230px;resize:vertical}
 .src{white-space:pre-wrap;font-size:15px;border-left:3px solid var(--ac);padding-left:10px;margin:8px 0}
 details{margin:6px 0}summary{cursor:pointer;color:var(--ac)}
 .hint{font-size:13px;color:var(--mut)}
+.fx{margin:0 0 8px}.fx .fxp{border:1px solid var(--bd);border-radius:9px;padding:8px;margin-top:6px;max-height:230px;overflow:auto;background:var(--card)}
+.fx .fxh{font-size:12px;color:var(--mut);margin:6px 0 4px}.fx .fxh:first-child{margin-top:0}.fx .fxr{display:flex;flex-wrap:wrap;gap:5px}
+.fx button.fxb{border:1px solid var(--bd);background:var(--ac2);color:var(--tx);border-radius:7px;padding:5px 9px;font:inherit;font-size:15px;min-width:34px}
+.fx button.fxb.tog{background:var(--ac);color:#fff;border-color:var(--ac);font-size:14px}.fx button.fxb.x{min-width:0;padding:5px 7px;color:var(--warn)}
+.fx .cs{display:inline-flex;gap:2px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:9px;font-size:14px;z-index:9;max-width:90%}
 </style>
 </head>
@@ -162,7 +167,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;",
 const uid = () => Math.random().toString(36).slice(2, 10);
 
 // ---------- storage (IndexedDB, one record) ----------
-const EMPTY = () => ({ fields: [], questions: [], chunks: [], docs: [], attempts: [], noteDocs: [], notes: [] });
+const EMPTY = () => ({ fields: [], questions: [], chunks: [], docs: [], attempts: [], noteDocs: [], notes: [], snips: [] });
 let S = EMPTY();
 const DB = { open() { return new Promise((res, rej) => { const r = indexedDB.open("exam-app", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
   async get() { const db = await this.open(); return new Promise(res => { const q = db.transaction("kv").objectStore("kv").get("state"); q.onsuccess = () => res(q.result); q.onerror = () => res(null); }); },
@@ -252,6 +257,42 @@ function practice(f) {
   $("#next").onclick = () => { const pool = qs.filter(q => pf === "all" || (pf === "weak" ? (lastScore(q.id) !== null && lastScore(q.id) < WEAK) : pf === "new" ? !tried(q.id) : pf === "ai" ? q.ai : String(q.points) === pf)); if (!pool.length) return toast("No questions in this group"); let q; do { q = pool[Math.floor(Math.random() * pool.length)]; } while (pool.length > 1 && cur && q.id === cur.id); cur = q; showQ(f, q); };
   if (cur && cur.fieldId === f.id) showQ(f, cur);
 }
+// ---------- formula helper (plain Unicode text, so the AI can read it) ----------
+const FX_SYMS = ["Δ", "×", "÷", "·", "−", "±", "=", "≠", "≈", "<", ">", "≤", "≥", "→", "↑", "↓", "%", "√", "∑", "∞", "ε", "π", "α", "β", "σ", "μ", "(", ")", "[", "]", "₁", "₂", "₃", "ₓ", "²", "³", "⁻¹"];
+const FX_TPL = [["Q_d", "Q_d = f(P)"], ["Q_s", "Q_s = f(P)"], ["D = f(…)", "D = f(P, I, Z, L, …, B)"], ["S = f(…)", "S = f(P, K, F, A, …, C)"], ["D_M = S_M", "D_M = S_M"],
+  ["E_d", "E_d = %ΔQ_d / %ΔP"], ["E arc", "E_d = [(Q₂ − Q₁) / ((Q₁ + Q₂)/2)] : [(P₂ − P₁) / ((P₁ + P₂)/2)]"], ["E point", "E_d = (dQ/dP) · (P/Q)"],
+  ["E_xy", "E_xy = %ΔQ_x / %ΔP_y"], ["E_I", "E_I = %ΔQ / %ΔI"], ["E_s", "E_s = %ΔQ_s / %ΔP"], ["TR", "TR = P × Q"],
+  ["TU", "TU = f(Q_x, Q_y, …, Q_n)"], ["MU", "MU = ΔTU / ΔQ"], ["MU/P", "MU_x / P_x = MU_y / P_y = … = MU_n / P_n"], ["Budget", "I = P_x · Q_x + P_y · Q_y"], ["MRS", "MRS_xy = −ΔQ_y / ΔQ_x = MU_x / MU_y"]];
+const SUB = { "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉", "+": "₊", "-": "₋", "−": "₋", "=": "₌", "(": "₍", ")": "₎", a: "ₐ", e: "ₑ", h: "ₕ", i: "ᵢ", j: "ⱼ", k: "ₖ", l: "ₗ", m: "ₘ", n: "ₙ", o: "ₒ", p: "ₚ", r: "ᵣ", s: "ₛ", t: "ₜ", u: "ᵤ", v: "ᵥ", x: "ₓ" };
+const SUP = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹", "+": "⁺", "-": "⁻", "−": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ", j: "ʲ", k: "ᵏ", l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", r: "ʳ", s: "ˢ", t: "ᵗ", u: "ᵘ", v: "ᵛ", w: "ʷ", x: "ˣ", y: "ʸ", z: "ᶻ" };
+let fxOpen = false;
+function fxBar(ta) {
+  const bar = document.createElement("div"); bar.className = "fx"; ta.insertAdjacentElement("beforebegin", bar);
+  const done = () => { ta.dispatchEvent(new Event("input")); ta.focus(); };
+  const ins = t => { const a = ta.selectionStart, b = ta.selectionEnd; ta.setRangeText(t, a, b, "end"); done(); };
+  // Unicode has no small version of some letters (for example subscript d or y). Then the text becomes _d or ^q instead.
+  const conv = (map, mark) => {
+    const a = ta.selectionStart, b = ta.selectionEnd; if (a === b) return toast("Select the characters first, then tap this");
+    const sel = ta.value.slice(a, b), chars = [...sel];
+    if (chars.every(c => map[c] || c === " ")) ta.setRangeText(chars.map(c => map[c] || c).join(""), a, b, "select");
+    else { ta.setRangeText(mark + sel.trim(), a, b, "select"); toast("No small version of “" + chars.filter(c => !map[c] && c !== " ").join("") + "” exists, so I wrote " + mark + sel.trim()); }
+    done();
+  };
+  const chip = (label, fn, cls) => { const b = document.createElement("button"); b.type = "button"; b.className = "fxb " + (cls || ""); b.textContent = label; b.addEventListener("mousedown", e => e.preventDefault()); b.onclick = fn; return b; };
+  const sec = (title, kids) => { const h = document.createElement("div"); h.className = "fxh"; h.textContent = title; const r = document.createElement("div"); r.className = "fxr"; kids.forEach(k => r.append(k)); return [h, r]; };
+  function draw() {
+    bar.innerHTML = ""; bar.append(chip(fxOpen ? "∑ Formulas ▴" : "∑ Formulas ▾", () => { fxOpen = !fxOpen; draw(); }, "tog"));
+    if (!fxOpen) return;
+    const p = document.createElement("div"); p.className = "fxp";
+    const custom = S.snips.map((t, i) => { const w = document.createElement("span"); w.className = "cs"; w.append(chip(t.length > 26 ? t.slice(0, 25) + "…" : t, () => ins(t)), chip("×", () => { S.snips.splice(i, 1); save(); draw(); }, "x")); return w; });
+    custom.push(chip("+ Save selected text", () => { const t = ta.value.slice(ta.selectionStart, ta.selectionEnd).trim(); if (!t) return toast("Select a formula in the box first"); if (!S.snips.includes(t)) { S.snips.push(t.slice(0, 200)); save(); draw(); toast("Saved as a shortcut"); } }));
+    [sec("Symbols", FX_SYMS.map(c => chip(c, () => ins(c)))), sec("Make selected text smaller", [chip("Subscript  Qₓ  Q_d", () => conv(SUB, "_")), chip("Superscript  Qᵈ  x²", () => conv(SUP, "^"))]),
+     sec("Formulas", FX_TPL.map(([l, t]) => chip(l, () => ins(t)))), sec("My shortcuts", custom)].forEach(x => x.forEach(n => p.append(n)));
+    bar.append(p);
+  }
+  draw();
+}
+
 // ---------- where an answer can be found ----------
 const docsOf = f => S.docs.filter(d => d.fieldId === f.id);
 function chunkLabel(f, c) {
@@ -289,6 +330,7 @@ function showQ(f, q) {
   $("#qa").innerHTML = `<div class="card"><span class="chip">${q.points} point${q.points > 1 ? "s" : ""}</span><div class="q">${esc(q.text)}</div>
     <textarea id="ans" placeholder="Write your answer in Armenian…">${esc(draft)}</textarea>
     <div class="row" style="margin-top:10px"><button class="b grow" id="done">Done — check my answer</button><button class="b sec" id="nt">Can't answer — make notes</button></div></div><div id="cmp"></div>`;
+  fxBar($("#ans"));
   $("#ans").oninput = () => V.drafts[q.id] = $("#ans").value;
   $("#nt").onclick = () => makeNotes(f, q);
   $("#done").onclick = () => {
@@ -414,6 +456,7 @@ function questions(f) {
   };
   $("#qpdf").onchange = async e => { try { toast("Reading PDF…"); addAll(parseQuestions((await readPdf(e.target.files[0])).join("\n"))); } catch (er) { toast(er.message || "Could not read that PDF"); } };
   document.querySelectorAll("[data-q]").forEach(el => { const id = el.dataset.q;
+    const dt = el.querySelector("details"); dt.addEventListener("toggle", () => { const ta = el.querySelector(".mod"); if (dt.open && !ta.dataset.fx) { ta.dataset.fx = 1; fxBar(ta); } });
     el.querySelector(".rm").onclick = () => { if (confirm("Delete this question?")) { S.questions = S.questions.filter(q => q.id !== id); S.notes = S.notes.filter(n => n.qid !== id); save(); render(); } };
     el.querySelector(".sv").onclick = () => { S.questions.find(q => q.id === id).model = el.querySelector(".mod").value.trim(); save(); render(); toast("Saved"); }; });
 }
