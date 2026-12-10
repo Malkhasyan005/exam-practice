@@ -395,7 +395,9 @@ function gradeHTML(g) {
   const li = a => (a && a.length ? a : []).map(x => `<li>${esc(x)}</li>`).join("") || '<li class="mut">—</li>';
   return `<div class="row"><b class="grow">AI check</b><span class="chip" style="font-size:16px">${g.score}/10</span></div>
     ${g.reference_sufficient === false ? '<div class="mut" style="margin-top:6px">The material may not fully cover this question, so treat this check with care.</div>' : ""}
+    ${g.total_points ? `<div class="mut" style="margin-top:6px">${(g.covered_points || []).length} of ${g.total_points} key points fully covered${(g.partial_points || []).length ? ", " + g.partial_points.length + " partly" : ""}.</div>` : ""}
     <div style="margin-top:8px"><b style="color:var(--ok)">Covered</b><ul>${li(g.covered_points)}</ul></div>
+    ${g.partial_points && g.partial_points.length ? `<div><b>Partly covered</b><ul>${li(g.partial_points)}</ul></div>` : ""}
     <div><b style="color:var(--warn)">Missed</b><ul>${li(g.missed_points)}</ul></div>
     ${g.errors && g.errors.length ? `<div><b style="color:var(--warn)">Mistakes</b><ul>${li(g.errors)}</ul></div>` : ""}
     <div class="src">${esc(g.feedback_hy || "")}</div>
